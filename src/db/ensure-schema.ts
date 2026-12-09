@@ -30,6 +30,8 @@ export async function ensureSchema(): Promise<void> {
     ),
   );
 
+  const failures: string[] = [];
+
   for (const value of Object.values(models)) {
     const model = value as unknown as AnyModel;
     if (typeof model !== "function" || !(model.prototype instanceof Model) || !model.rawAttributes) {
@@ -39,21 +41,31 @@ export async function ensureSchema(): Promise<void> {
     const table = model.getTableName();
     const tableName = typeof table === "string" ? table : table.tableName;
 
-    if (!existingTables.has(tableName)) {
-      await (model as unknown as { sync: () => Promise<unknown> }).sync();
-      continue;
-    }
+    try {
+      if (!existingTables.has(tableName)) {
+        await (model as unknown as { sync: () => Promise<unknown> }).sync();
+        continue;
+      }
 
-    const columns = await queryInterface.describeTable(tableName);
-    for (const [attribute, attr] of Object.entries(model.rawAttributes)) {
-      const column = columnName(model, attribute);
-      if (columns[column]) continue;
-      await queryInterface.addColumn(tableName, column, {
-        type: attr.type as never,
-        allowNull: attr.allowNull,
-        defaultValue: attr.defaultValue as never,
-      });
+      const columns = await queryInterface.describeTable(tableName);
+      for (const [attribute, attr] of Object.entries(model.rawAttributes)) {
+        const column = columnName(model, attribute);
+        if (columns[column]) continue;
+        await queryInterface.addColumn(tableName, column, {
+          type: attr.type as never,
+          allowNull: attr.allowNull,
+          defaultValue: attr.defaultValue as never,
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${tableName}: ${message}`);
+      console.error(`[db] Failed to ensure table "${tableName}": ${message}`);
     }
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Schema sync failed for ${failures.length} table(s):\n${failures.join("\n")}`);
   }
 
   await repairEmptyJsonColumns(existingTables);
