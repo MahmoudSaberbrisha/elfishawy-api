@@ -55,6 +55,7 @@ async function ensureSchema() {
     const queryInterface = sequelize_2.sequelize.getQueryInterface();
     const rawTables = await queryInterface.showAllTables();
     const existingTables = new Set(rawTables.map((table) => typeof table === "string" ? table : String(table.tableName ?? table)));
+    const failures = [];
     for (const value of Object.values(models)) {
         const model = value;
         if (typeof model !== "function" || !(model.prototype instanceof sequelize_1.Model) || !model.rawAttributes) {
@@ -62,21 +63,31 @@ async function ensureSchema() {
         }
         const table = model.getTableName();
         const tableName = typeof table === "string" ? table : table.tableName;
-        if (!existingTables.has(tableName)) {
-            await model.sync();
-            continue;
-        }
-        const columns = await queryInterface.describeTable(tableName);
-        for (const [attribute, attr] of Object.entries(model.rawAttributes)) {
-            const column = columnName(model, attribute);
-            if (columns[column])
+        try {
+            if (!existingTables.has(tableName)) {
+                await model.sync();
                 continue;
-            await queryInterface.addColumn(tableName, column, {
-                type: attr.type,
-                allowNull: attr.allowNull,
-                defaultValue: attr.defaultValue,
-            });
+            }
+            const columns = await queryInterface.describeTable(tableName);
+            for (const [attribute, attr] of Object.entries(model.rawAttributes)) {
+                const column = columnName(model, attribute);
+                if (columns[column])
+                    continue;
+                await queryInterface.addColumn(tableName, column, {
+                    type: attr.type,
+                    allowNull: attr.allowNull,
+                    defaultValue: attr.defaultValue,
+                });
+            }
         }
+        catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            failures.push(`${tableName}: ${message}`);
+            console.error(`[db] Failed to ensure table "${tableName}": ${message}`);
+        }
+    }
+    if (failures.length > 0) {
+        throw new Error(`Schema sync failed for ${failures.length} table(s):\n${failures.join("\n")}`);
     }
     await repairEmptyJsonColumns(existingTables);
 }
